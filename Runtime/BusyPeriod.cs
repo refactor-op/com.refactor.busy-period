@@ -5,7 +5,6 @@ using Cysharp.Threading.Tasks;
 
 namespace Refactor.BusyPeriod
 {
-    /// <summary>Exposes the completion of one work item and of the busy period that admitted it.</summary>
     public readonly struct BusyPeriodResponse
     {
         internal BusyPeriodResponse(UniTask work, UniTask period)
@@ -14,23 +13,13 @@ namespace Refactor.BusyPeriod
             Period = period;
         }
 
-        /// <summary>Completes when this work item settles. This task has a single consumer.</summary>
         public UniTask Work { get; }
 
-        /// <summary>Completes when the containing busy period settles. This task supports multiple consumers.</summary>
         public UniTask Period { get; }
     }
 
-    /// <summary>Creates strands while inferring the caller-owned state and submitted work types.</summary>
     public static class BusyPeriod
     {
-        /// <summary>
-        /// Creates a strand where work arriving during deactivate joins the current period and interrupts that deactivate.
-        /// </summary>
-        /// <remarks>
-        /// The deactivate callback must settle after its cancellation token is canceled. Cancellation caused by joining work
-        /// is control flow; any other deactivate or cancellation-callback failure fails the period.
-        /// </remarks>
         public static BusyPeriodStrand<TWork> Interruptible<TState, TWork>(
             TState state,
             Func<TState, UniTask> activate,
@@ -38,10 +27,6 @@ namespace Refactor.BusyPeriod
             Func<TState, CancellationToken, UniTask> deactivate) =>
             new InterruptibleBusyPeriodStrand<TState, TWork>(state, activate, invoke, deactivate);
 
-        /// <summary>
-        /// Creates a strand where the current period closes before deactivate and work arriving during deactivate starts the next
-        /// period.
-        /// </summary>
         public static BusyPeriodStrand<TWork> Uninterruptible<TState, TWork>(
             TState state,
             Func<TState, UniTask> activate,
@@ -50,19 +35,12 @@ namespace Refactor.BusyPeriod
             new UninterruptibleBusyPeriodStrand<TState, TWork>(state, activate, invoke, deactivate);
     }
 
-    /// <summary>Serially dispatches work inside activate/deactivate-bounded busy periods.</summary>
-    /// <remarks>
-    /// Dispatch is thread-safe and imposes no asynchronous boundary: callbacks that complete synchronously may run
-    /// before Dispatch returns. Activate failure fails the period and all work still waiting in it; work failure affects
-    /// only that work; deactivate failure fails the period and any work that joined while deactivate was in progress.
-    /// </remarks>
     public abstract class BusyPeriodStrand<TWork>
     {
         internal BusyPeriodStrand()
         {
         }
 
-        /// <summary>Atomically admits work and returns its work and period completions.</summary>
         public abstract BusyPeriodResponse Dispatch(TWork work);
     }
 
@@ -108,7 +86,6 @@ namespace Refactor.BusyPeriod
                 interruption = period.CurrentDeactivate;
             }
 
-            // Publish outside the gate: resuming deactivate may invoke user cancellation callbacks synchronously.
             interruption?.Interrupt();
 
             if (start) Run(period).Forget();
@@ -133,7 +110,6 @@ namespace Refactor.BusyPeriod
             }
             catch
             {
-                // ignored
             }
 
             try
@@ -364,11 +340,11 @@ namespace Refactor.BusyPeriod
 
         protected override async UniTask Deactivate(InterruptibleDeactivateAttempt interruption)
         {
-            // WhenAny observes completion, then this method awaits the same callback to propagate its outcome.
-            var callback = _deactivate(State, interruption.Cancellation).Preserve();
-            if (!(await UniTask.WhenAny(interruption.Interruption, callback)).hasResultLeft)
+            var callbackCompletion = new UniTaskCompletionSource();
+            Observe(_deactivate(State, interruption.Cancellation), callbackCompletion).Forget();
+            if (!(await UniTask.WhenAny(interruption.Interruption, callbackCompletion.Task)).hasResultLeft)
             {
-                await callback;
+                await callbackCompletion.Task;
                 return;
             }
 
@@ -384,7 +360,7 @@ namespace Refactor.BusyPeriod
 
             try
             {
-                await callback;
+                await callbackCompletion.Task;
             }
             catch
             {
@@ -392,6 +368,19 @@ namespace Refactor.BusyPeriod
             }
 
             if (cancellationFailure != null) throw cancellationFailure;
+        }
+
+        private static async UniTask Observe(UniTask callback, UniTaskCompletionSource completion)
+        {
+            try
+            {
+                await callback;
+                completion.TrySetResult();
+            }
+            catch (Exception failure)
+            {
+                completion.TrySetException(failure);
+            }
         }
     }
 

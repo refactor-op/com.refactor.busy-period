@@ -1,23 +1,10 @@
-# Refactor.BusyPeriod 0.1.0
+# com.refactor.busy-period
 
-Serializes work into busy periods with an explicit activation lifecycle.
+Unity 6000.3 C# package that serializes UniTask work into interruptible or uninterruptible busy periods bounded by explicit activate and deactivate callbacks.
 
-```csharp
-var strand = BusyPeriod.Interruptible<State, Work>(
-    state,
-    activate: ActivateAsync,
-    invoke: InvokeAsync,
-    deactivate: DeactivateAsync);
+## Install
 
-BusyPeriodResponse response = strand.Dispatch(work);
-await response.Work;
-await response.Period;
-```
-
-## Installation
-
-Add this repository through Unity Package Manager using its Git URL, then add UniTask to the project manifest because
-Unity resolves Git dependencies only from `Packages/manifest.json`:
+Add both entries to `Packages/manifest.json` because Unity does not resolve nested Git dependencies:
 
 ```json
 {
@@ -28,17 +15,37 @@ Unity resolves Git dependencies only from `Packages/manifest.json`:
 }
 ```
 
-`activate` establishes the state invariant required by `invoke`. It may run again after an interrupted `deactivate`.
-`deactivate` releases that active invariant. In the interruptible form, work arriving during `deactivate` joins the
-current period, cancels the deactivation, waits for it to settle, and activates the state again before invoking work.
+## API
 
-Use `Uninterruptible` when work arriving during `deactivate` must wait for a new period instead.
+```csharp
+var strand = BusyPeriod.Interruptible<State, Work>(
+    state,
+    ActivateAsync,
+    InvokeAsync,
+    DeactivateAsync);
 
-`response.Work` completes for one submitted work item and has a single consumer. `response.Period` completes for the busy
-period that admitted it and can be awaited by multiple consumers. Dispatch is thread-safe; callbacks may complete synchronously before
-`Dispatch` returns.
+BusyPeriodResponse response = strand.Dispatch(work);
+await response.Work;
+await response.Period;
+```
 
-User callback failures are reported through the corresponding completion task: activation and deactivation failures fail
-the period, while invocation failures affect only that work item. A cancellation caused by joining work is control flow.
+| Member | Contract |
+|---|---|
+| `Interruptible` | Work arriving during deactivate joins the current period, cancels deactivation, and reactivates before invocation. |
+| `Uninterruptible` | Work arriving during deactivate waits for a later period. |
+| `Work` | Settles for one submitted item and has one consumer. |
+| `Period` | Settles for the admitting busy period and supports multiple consumers. |
 
-The package targets Unity 6000.3 and depends on UniTask 2.5.11.
+Activation and deactivation failures fail the period. Invocation failure affects only that item. Dispatch is thread-safe, and synchronous callbacks may complete before `Dispatch` returns.
+
+## Verification
+
+The public dispatch lifecycle has a headless process regression suite:
+
+```text
+dotnet run --project verification~/headless/Headless.csproj
+```
+
+## Host Requirements
+
+Requires Unity 6000.3 and UniTask 2.5.11 for package use and .NET 8 SDK for the headless regression suite.
